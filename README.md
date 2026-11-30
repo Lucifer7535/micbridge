@@ -327,7 +327,7 @@ The stock mic path is untouched, so Jio apps keep working exactly as before.
 
 ## Credits
 
-Extracted from [sideload-jiostb](https://github.com/ilikechocopies/sideload-jiostb), the ADB setup guide for Jio set-top boxes.
+Extracted from [sideload-jiostb](https://github.com/Lucifer7535/sideload-jiostb), the ADB setup guide for Jio set-top boxes.
 
 ## License
 

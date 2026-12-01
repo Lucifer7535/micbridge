@@ -100,15 +100,40 @@ final class AppIndex {
         return out;
     }
 
+    /** What a spoken name matched. */
+    static final int FOUND = 0;
+    static final int AMBIGUOUS = 1;
+    static final int NONE = 2;
+
+    static final class Match {
+        final int state;
+        final App app;
+
+        Match(int state, App app) {
+            this.state = state;
+            this.app = app;
+        }
+    }
+
     /** Best match for a spoken app name, or null when nothing is close enough. */
     static App resolve(Context c, String spoken) {
         return resolveIn(all(c), spoken);
     }
 
-    /** Testable core: same matching over an explicit list. */
+    /** Convenience wrapper: the app when there is one clear winner. */
     static App resolveIn(List<App> apps, String spoken) {
+        Match m = matchIn(apps, spoken);
+        return m.state == FOUND ? m.app : null;
+    }
+
+    static Match match(Context c, String spoken) {
+        return matchIn(all(c), spoken);
+    }
+
+    /** Testable core: same matching over an explicit list. */
+    static Match matchIn(List<App> apps, String spoken) {
         String q = normalize(spoken);
-        if (q.length() < 2) return null;
+        if (q.length() < 2) return new Match(NONE, null);
 
         List<Hit> hits = new ArrayList<>();
         for (int i = 0; i < apps.size(); i++) {
@@ -120,7 +145,7 @@ final class AppIndex {
                 hits.add(new Hit(a, raw, adj));
             }
         }
-        if (hits.isEmpty()) return null;
+        if (hits.isEmpty()) return new Match(NONE, null);
 
         Collections.sort(hits, new Comparator<Hit>() {
             @Override
@@ -131,12 +156,30 @@ final class AppIndex {
         });
 
         Hit best = hits.get(0);
-        if (best.raw < MIN_SCORE) return null;
+        if (best.raw < MIN_SCORE) return new Match(NONE, null);
         if (best.raw < CERTAIN && hits.size() > 1
                 && best.raw - hits.get(1).raw < MIN_MARGIN) {
-            return null;      // e.g. "youtube" with YouTube and YouTube Kids
+            return new Match(AMBIGUOUS, best.app);
         }
-        return best.app;
+        if (best.raw >= 0.999 && hits.size() > 1) {
+            // Two installed apps can share a label (this box has both the
+            // AOSP and the vendor "Settings"). Prefer the platform app
+            // instead of dropping "open settings" as ambiguous.
+            for (int i = 1; i < hits.size(); i++) {
+                Hit h = hits.get(i);
+                if (h.raw < 0.999) break;
+                if (isPlatform(best.app.pkg) && !isPlatform(h.app.pkg)) break;
+                if (!isPlatform(best.app.pkg) && isPlatform(h.app.pkg)) {
+                    best = h;
+                    break;
+                }
+            }
+        }
+        return new Match(FOUND, best.app);
+    }
+
+    private static boolean isPlatform(String pkg) {
+        return pkg != null && (pkg.equals("android") || pkg.startsWith("com.android."));
     }
 
     private static final class Hit {
@@ -165,14 +208,62 @@ final class AppIndex {
         if (q.length() >= 4 && key.contains(q)) return 0.9;
         if (key.length() >= 4 && q.contains(key)) return 0.88;
 
-        return 1.0 - ((double) levenshtein(q, key))
-                / Math.max(q.length(), key.length());
+        // Compare both as heard and phonetically. The recogniser often swaps
+        // s/z, so "tisan tube" must still reach TizenTube.
+        double plain = ratio(q, key);
+        double phon = ratio(phonetic(q), phonetic(key));
+        return Math.max(plain, phon);
     }
+
+    private static double ratio(String a, String b) {
+        int max = Math.max(a.length(), b.length());
+        if (max == 0) return 1.0;
+        return 1.0 - ((double) levenshtein(a, b)) / max;
+    }
+
+    /**
+     * Folds consonant pairs the recogniser confuses on this box: s/z
+     * ("tisan"/"tizen"), c/k/q, ph/f, v/w and x/ks. Vowels are left alone so
+     * real names stay distinguishable.
+     */
+    static String phonetic(String s) {
+        if (s == null) return "";
+        String l = s.toLowerCase(Locale.US);
+        StringBuilder b = new StringBuilder(l.length());
+        for (int i = 0; i < l.length(); i++) {
+            char ch = l.charAt(i);
+            char next = i + 1 < l.length() ? l.charAt(i + 1) : 0;
+            if (ch == 'p' && next == 'h') {
+                b.append('f');
+                i++;
+                continue;
+            }
+            switch (ch) {
+                case 'z': ch = 's'; break;
+                case 'c':
+                case 'q': ch = 'k'; break;
+                case 'w': ch = 'v'; break;
+                case 'x': b.append("ks"); continue;
+                default: break;
+            }
+            if ((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')) b.append(ch);
+        }
+        return b.toString();
+    }
+
+    /** Number words the recogniser spells out where the label has a digit. */
+    private static final String[] NUM_WORDS = {
+            "zero", "one", "two", "three", "four", "five",
+            "six", "seven", "eight", "nine", "ten",
+    };
+    private static final String[] NUM_DIGITS = {
+            "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10",
+    };
 
     /** Lower-case letters and digits only, so spacing/punctuation disappears. */
     static String normalize(String s) {
         if (s == null) return "";
-        String l = s.toLowerCase(Locale.US);
+        String l = foldDigits(s.toLowerCase(Locale.US));
         StringBuilder b = new StringBuilder(l.length());
         for (int i = 0; i < l.length(); i++) {
             char ch = l.charAt(i);
@@ -181,6 +272,33 @@ final class AppIndex {
             }
         }
         return b.toString();
+    }
+
+    /** "zee five" -> "zee5", so a spelled-out digit still finds ZEE5. */
+    private static String foldDigits(String l) {
+        StringBuilder out = new StringBuilder(l.length());
+        int i = 0;
+        while (i < l.length()) {
+            boolean matched = false;
+            if (i == 0 || !Character.isLetterOrDigit(l.charAt(i - 1))) {
+                for (int k = 0; k < NUM_WORDS.length; k++) {
+                    String w = NUM_WORDS[k];
+                    int end = i + w.length();
+                    if (l.startsWith(w, i) && (end >= l.length()
+                            || !Character.isLetterOrDigit(l.charAt(end)))) {
+                        out.append(NUM_DIGITS[k]);
+                        i = end;
+                        matched = true;
+                        break;
+                    }
+                }
+            }
+            if (!matched) {
+                out.append(l.charAt(i));
+                i++;
+            }
+        }
+        return out.toString();
     }
 
     static int levenshtein(String a, String b) {

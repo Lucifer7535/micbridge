@@ -43,12 +43,15 @@ final class CommandParser {
 
     static Command parse(String raw) {
         String s = clean(raw);
-        if (s.length() < 4) return null;
+        if (s.length() < 3) return null;
 
         String lower = s.toLowerCase(Locale.US);
         String rest = null;
         for (int i = 0; i < OPEN_VERBS.length; i++) {
             String v = OPEN_VERBS[i];
+            // "open" on its own is still a command attempt: it must not be
+            // typed into the app when the recogniser cut the name off.
+            if (lower.equals(v)) return new Command("", null);
             if (lower.startsWith(v + " ")) {
                 rest = s.substring(v.length() + 1).trim();
                 break;

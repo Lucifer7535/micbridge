@@ -289,9 +289,10 @@ public class SettingsActivity extends Activity {
         });
         card.addView(anywhere);
 
-        card.addView(text("App names come from what is installed. Anything that is "
-                + "not \u201copen <app>\u201d still goes to the app as a search, and "
-                + "outside routed apps the Jio screen stays visible.",
+        card.addView(text("App names come from what is installed. A command that "
+                + "matches no app shows a hint instead of being typed; any other "
+                + "speech still goes to the app as a search. On the launcher the "
+                + "card replaces the Jio screen; other Jio apps keep theirs.",
                 12, MUTED), lp(0, 6, 0, 0));
         return card;
     }

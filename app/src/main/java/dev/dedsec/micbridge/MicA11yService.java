@@ -91,8 +91,14 @@ public class MicA11yService extends AccessibilityService {
     private long keyAppAt;
 
     private boolean busy;
-    /** Silent listen: no card, only a recognised command is acted on. */
-    private boolean captureSilent;
+    /**
+     * Capture in an app that keeps the stock mic: the card covers the Jio
+     * screen only on the launcher; in the other Jio/preset apps only a
+     * recognised command is acted on and the stock assistant is untouched.
+     */
+    private boolean captureCommandOnly;
+    /** Command-only capture without a card (non-launcher blocked apps). */
+    private boolean silentCapture;
     /** Card shown on the key-down itself, before the Jio window appears. */
     private boolean earlyCard;
     private String earlyTarget = "";
@@ -138,6 +144,7 @@ public class MicA11yService extends AccessibilityService {
         //   --es target <pkg>        (override the foreground app)
         //   --ez command true        (run "open <app>" instead of delivering)
         //   --ez listapps true       (dump the voice-command app index)
+        //   --ez listen true         (pretend the mic key was pressed here)
         //   (no extra)               (capture from the open Jio overlay)
         try {
             registerReceiver(new BroadcastReceiver() {
@@ -159,9 +166,32 @@ public class MicA11yService extends AccessibilityService {
                     }
                     if (i.getBooleanExtra("command", false)) {
                         L.f(MicA11yService.this, "TEST command: " + q);
-                        if (q == null || !runCommand(q)) {
+                        if (q == null || !runCommand(q, t)) {
                             L.f(MicA11yService.this, "TEST not an app command: " + q);
                         }
+                        return;
+                    }
+                    if (i.getBooleanExtra("listen", false)) {
+                        // Same path as a real mic key-down: card first, then
+                        // wait for the Jio window. Lets a script check that
+                        // the card covers apps that keep the stock mic.
+                        String front = activeAppPackage();
+                        keyApp = (front != null && !JIO_VA.equals(front)
+                                && !getPackageName().equals(front)) ? front : lastApp;
+                        keyAppAt = System.currentTimeMillis();
+                        L.f(MicA11yService.this, "TEST listen app=" + keyApp);
+                        boolean commandsOn = Rules.commands(MicA11yService.this)
+                                && Rules.commandsAnywhere(MicA11yService.this);
+                        boolean canListen = !busy && keyApp != null && !keyApp.isEmpty()
+                                && !getPackageName().equals(keyApp)
+                                && (!isBlocked(keyApp)
+                                    || (commandsOn && isHome(keyApp)));
+                        if (canListen) {
+                            earlyCard = true;
+                            earlyTarget = keyApp;
+                            showListening(keyApp);
+                        }
+                        watchForOverlay(keyApp, 0);
                         return;
                     }
                     if (i.getBooleanExtra("demo", false)) {
@@ -246,7 +276,7 @@ public class MicA11yService extends AccessibilityService {
             return;
         }
         L.f(this, "voice overlay over " + target
-                + (blocked ? " -> silent listen" : " -> capturing"));
+                + (blocked ? " -> command only" : " -> capturing"));
         startCapture(target, blocked);
     }
 
@@ -337,10 +367,14 @@ public class MicA11yService extends AccessibilityService {
             // it on the same key press, and waiting for its window event
             // leaves it visible for a moment. The accessibility overlay sits
             // above app windows, so showing it now also covers the launch.
+            // In apps that keep their own mic (launcher, Jio presets,
+            // Settings) this only happens when commands are allowed there.
+            boolean commandsOn = Rules.commands(this)
+                    && Rules.commandsAnywhere(this);
             if (!busy && keyApp != null && !keyApp.isEmpty()
                     && !JIO_VA.equals(keyApp)
                     && !getPackageName().equals(keyApp)
-                    && !isBlocked(keyApp)) {
+                    && (!isBlocked(keyApp) || (commandsOn && isHome(keyApp)))) {
                 earlyCard = true;
                 earlyTarget = keyApp;
                 showListening(keyApp);
@@ -401,7 +435,7 @@ public class MicA11yService extends AccessibilityService {
                     } else {
                         L.f(MicA11yService.this,
                                 "voice overlay over " + target + " (watched) -> "
-                                        + (blocked ? "silent listen" : "capturing"));
+                                        + (blocked ? "command only" : "capturing"));
                         startCapture(target, blocked);
                     }
                 } else {
@@ -424,7 +458,8 @@ public class MicA11yService extends AccessibilityService {
         // Never leave the full-screen card stranded if the binding drops.
         destroyOverlay();
         busy = false;
-        captureSilent = false;
+        captureCommandOnly = false;
+        silentCapture = false;
         earlyCard = false;
         earlyTarget = "";
     }
@@ -516,19 +551,25 @@ public class MicA11yService extends AccessibilityService {
     }
 
     /**
-     * @param silent true for apps that keep the stock mic behaviour: listen
-     *               without covering the Jio UI and only act on a recognised
-     *               "open &lt;app&gt;" command.
+     * @param commandOnly true for apps that keep the stock mic (launcher,
+     *                    Jio presets, Settings): only a recognised
+     *                    "open &lt;app&gt;" command is acted on. The launcher
+     *                    gets a card covering the Jio screen; the other apps
+     *                    stay silent so their stock assistant is untouched.
      */
-    private void startCapture(String target, boolean silent) {
+    private void startCapture(String target, boolean commandOnly) {
         // The listening card may already be on screen from the key-down.
         // Rebuilding it would re-run the entrance animation and flash.
-        boolean reuseCard = !silent && earlyCard && overlayShowing()
+        boolean reuseCard = earlyCard && overlayShowing()
                 && earlyTarget != null && earlyTarget.equals(target);
+        // Jio/preset apps other than the launcher keep their own screen: no
+        // card, no transcript, only a command is acted on.
+        boolean silent = commandOnly && isBlocked(target) && !isHome(target);
         earlyCard = false;
         earlyTarget = "";
         busy = true;
-        captureSilent = silent;
+        captureCommandOnly = commandOnly;
+        silentCapture = silent;
         lastTrigger = System.currentTimeMillis();
         lastQuery = null;
         stableCount = 0;
@@ -553,7 +594,8 @@ public class MicA11yService extends AccessibilityService {
             L.f(this, "capture timeout");
             overlayMissed();
             busy = false;
-            captureSilent = false;
+            captureCommandOnly = false;
+            silentCapture = false;
             return;
         }
 
@@ -570,7 +612,7 @@ public class MicA11yService extends AccessibilityService {
             String q = readQuery();
             if (q != null) {
                 updateQueryFromEvent(q);
-                showTranscript(q);
+                if (!silentCapture) showTranscript(q);
             }
             if (lastQuery != null) {
                 // The result screen carries a banner/title; prefer that, and
@@ -594,7 +636,8 @@ public class MicA11yService extends AccessibilityService {
                     L.f(this, "overlay closed before a query appeared (top=" + top + ")");
                     overlayMissed();
                     busy = false;
-                    captureSilent = false;
+                    captureCommandOnly = false;
+                    silentCapture = false;
                 } else {
                     h.postDelayed(new Runnable() {
             @Override
@@ -607,7 +650,8 @@ public class MicA11yService extends AccessibilityService {
             L.f(this, "overlay never appeared after mic press");
             hideOverlay();
             busy = false;
-            captureSilent = false;
+            captureCommandOnly = false;
+            silentCapture = false;
             return;
         }
         h.postDelayed(new Runnable() {
@@ -619,60 +663,119 @@ public class MicA11yService extends AccessibilityService {
     // ---- voice commands ------------------------------------------------
 
     /**
-     * Final transcript for the current capture. A recognised command runs;
-     * everything else keeps the pre-1.6 behaviour (typed into the foreground
-     * app), while a silent capture simply ends without touching the UI.
+     * Final transcript for the current capture.
+     *
+     * A phrase that starts with a command verb is always treated as a
+     * command: if the app cannot be matched, a card says so and nothing is
+     * typed. Everything else keeps the pre-1.6 behaviour (typed into the
+     * foreground app); in a command-only capture the stock Jio screen is
+     * left alone, except on the launcher where it is closed.
      */
     private void finishCapture(final String target, final String text) {
-        if (runCommand(text)) return;
-        if (!captureSilent) {
+        if (runCommand(text, target)) return;
+        if (!captureCommandOnly) {
             showSearchingCard(target, text);
             deliver(target, text);
             return;
         }
-        L.f(this, "silent listen over " + target + ": not a command");
+        L.f(this, "command-only listen over " + target + ": not a command");
+        // On the launcher the stock Jio screen has nothing to search; close
+        // it instead of letting it reappear once the card goes away.
+        if (isHome(target)) dismissJioVoiceScreen();
         hideOverlay();
         busy = false;
-        captureSilent = false;
+        captureCommandOnly = false;
+        silentCapture = false;
     }
 
-    /** Parses and executes "open &lt;app&gt;"; false when it is not a command. */
-    private boolean runCommand(String text) {
+    private boolean isHome(String pkg) {
+        if (pkg == null) return false;
+        String home = homePackage();
+        return home != null && home.equals(pkg);
+    }
+
+    /**
+     * Ends the stock Jio voice screen when it is still the foreground
+     * window, so it cannot pop back up after the MicBridge card is removed.
+     */
+    private void dismissJioVoiceScreen() {
+        String top = activeAppPackage();
+        if (!JIO_VA.equals(top)) return;
+        L.f(this, "command: dismissing Jio voice screen");
+        performGlobalAction(GLOBAL_ACTION_BACK);
+    }
+
+    /**
+     * Parses and executes "open &lt;app&gt;". Returns true when the transcript
+     * was a command, including the case where no installed app matched: that
+     * must never be typed into the current app.
+     */
+    private boolean runCommand(String text, String target) {
         if (!Rules.commands(this)) return false;
         CommandParser.Command cmd = CommandParser.parse(text);
         if (cmd == null) return false;
 
-        AppIndex.App app = AppIndex.resolve(this, cmd.appText);
-        if (app == null) {
-            L.f(this, "command: no installed app matches \"" + cmd.appText + "\"");
-            return false;
+        AppIndex.Match match = AppIndex.match(this, cmd.appText);
+        if (match.state != AppIndex.FOUND) {
+            boolean ambiguous = match.state == AppIndex.AMBIGUOUS;
+            boolean noName = cmd.appText == null || cmd.appText.isEmpty();
+            String said = noName ? text.trim() : cmd.appText;
+            L.f(this, "command: " + (ambiguous ? "ambiguous" : "no match")
+                    + " for \"" + said + "\"");
+            showCommandProblem(target, said, ambiguous, noName);
+            return true;
         }
+        AppIndex.App app = match.app;
 
         L.f(this, "command: \"" + text + "\" -> " + app.label + " (" + app.pkg + ")");
         busy = true;
-        captureSilent = false;
+        captureCommandOnly = false;
+        silentCapture = false;
         lastQuery = null;
         stableCount = 0;
         overlaySeen = false;
         overlayAbsentCount = 0;
         keyApp = "";
         showActionCard(app.pkg, app.label);
-        runLaunch(app.pkg, 0);
 
         final String pkg = app.pkg;
-        if (cmd.extraText != null) {
-            final String q = cmd.extraText;
-            h.postDelayed(new Runnable() {
-                @Override
-                public void run() {
-                    showSearchingCard(pkg, q);
-                    deliver(pkg, q);
-                }
-            }, 900);
-        } else {
-            runLaunch(pkg, 0);
-        }
+        runLaunch(pkg, 0, cmd.extraText);
         return true;
+    }
+
+    /**
+     * "App not installed" / "App name not recognised" card. Shown instead of
+     * typing the failed command into the app, then removed by itself.
+     */
+    private void showCommandProblem(String target, String spoken, boolean ambiguous,
+                                    boolean noName) {
+        busy = true;
+        captureCommandOnly = false;
+        silentCapture = false;
+        String pkg = target;
+        if (pkg == null || pkg.isEmpty() || JIO_VA.equals(pkg)) pkg = lastApp;
+        if (pkg == null) pkg = "";
+        String label = pkg.isEmpty() ? "MicBridge" : appLabel(pkg);
+        String status = ambiguous ? "App name not recognised" : "App not installed";
+        String hint;
+        if (noName) {
+            hint = "Say the app name after \u201copen\u201d";
+            status = "App name not recognised";
+        } else if (ambiguous) {
+            hint = "It matches more than one app";
+        } else {
+            hint = "No installed app has that name";
+        }
+        try {
+            overlay().showNotice(pkg, label, status, spoken, hint);
+            L.f(this, "overlay: " + status + " for \"" + spoken + "\"");
+        } catch (Throwable t) {
+            L.f(this, "overlay notice failed: " + t);
+        }
+        h.postDelayed(new Runnable() {
+            @Override
+            public void run() { finishCommand(); }
+        }, 2800);
     }
 
     /** Launch attempts before the card gives up and uncovers the screen. */
@@ -682,21 +785,29 @@ public class MicA11yService extends AccessibilityService {
      * Launches the app, then watches the foreground: the Jio window
      * sometimes reacts to the same spoken text and comes back on top after
      * the transcript is read, so it is closed and the app re-launched.
+     *
+     * @param query optional search tail: typed only once the app is actually
+     *              in front, not on whatever screen happened to be there.
      */
-    private void runLaunch(final String pkg, final int attempt) {
+    private void runLaunch(final String pkg, final int attempt, final String query) {
         if (!CommandExecutor.launch(this, pkg)) {
             finishCommand();
             return;
         }
         h.postDelayed(new Runnable() {
             @Override
-            public void run() { checkLaunch(pkg, attempt); }
+            public void run() { checkLaunch(pkg, attempt, query); }
         }, 1200);
     }
 
-    private void checkLaunch(final String pkg, final int attempt) {
+    private void checkLaunch(final String pkg, final int attempt, final String query) {
         String top = activeAppPackage();
         if (pkg.equals(top)) {
+            if (query != null) {
+                showSearchingCard(pkg, query);
+                deliver(pkg, query);
+                return;
+            }
             // The app is up; let the card sit for a beat so the name is read.
             h.postDelayed(new Runnable() {
                 @Override
@@ -715,18 +826,21 @@ public class MicA11yService extends AccessibilityService {
             performGlobalAction(GLOBAL_ACTION_BACK);
             h.postDelayed(new Runnable() {
                 @Override
-                public void run() { runLaunch(pkg, attempt + 1); }
+                public void run() { runLaunch(pkg, attempt + 1, query); }
             }, 300);
             return;
         }
         // Still starting up (or a splash window); look again shortly.
         h.postDelayed(new Runnable() {
             @Override
-            public void run() { checkLaunch(pkg, attempt + 1); }
+            public void run() { checkLaunch(pkg, attempt + 1, query); }
         }, 900);
     }
 
     private void finishCommand() {
+        // A command takes over the mic press: close the Jio screen if a
+        // launch was refused, so it does not stay on top of the app.
+        dismissJioVoiceScreen();
         hideOverlay();
         busy = false;
     }
@@ -1361,7 +1475,11 @@ public class MicA11yService extends AccessibilityService {
 
     /** Shows the listening card over the Jio assistant. */
     private void showListening(String pkg) {
-        if (isBlocked(pkg)) return;
+        // Routed apps own the card. On the launcher the card also covers the
+        // Jio voice screen that would otherwise appear on every mic press —
+        // but only when commands are allowed everywhere.
+        if (isBlocked(pkg) && !(Rules.commands(this)
+                && Rules.commandsAnywhere(this) && isHome(pkg))) return;
         try {
             String label = appLabel(pkg);
             overlay().showListening(pkg, label);
@@ -1383,6 +1501,14 @@ public class MicA11yService extends AccessibilityService {
 
     /** Switches to the timeout/error state (auto-fades). */
     private void overlayMissed() {
+        if (captureCommandOnly) {
+            // Nothing to say: the stock Jio screen should come back, except
+            // on the launcher where it has nothing to search.
+            String t = (keyApp != null && !keyApp.isEmpty()) ? keyApp : lastApp;
+            if (isHome(t)) dismissJioVoiceScreen();
+            hideOverlay();
+            return;
+        }
         if (overlay != null && overlay.isShowing()) {
             try {
                 overlay.showMissed();

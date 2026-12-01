@@ -136,6 +136,27 @@ final class SearchOverlay {
         enter();
     }
 
+    /** Informational state, e.g. "App not installed". */
+    void showNotice(String pkg, String label, String statusText, String line,
+                    String hintText) {
+        removeNow();
+        build(pkg, label);
+        if (root == null) return;
+        searching = true;
+        h.removeCallbacks(missedRunnable);
+        badge.stopPulse();
+        badge.setSearching(false);
+        wave.stop();
+        wave.setVisibility(View.GONE);
+        sweep.stop();
+        sweep.setVisibility(View.GONE);
+        status.setText(statusText);
+        query.setTextColor(TEXT);
+        query.setText(line == null ? "" : line);
+        hint.setText(hintText == null ? "" : hintText);
+        enter();
+    }
+
     /** Short "nothing recognised" state, then fades out by itself. */
     void showMissed() {
         if (root == null || dismissing) return;

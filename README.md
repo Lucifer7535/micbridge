@@ -180,14 +180,16 @@ Starting with 1.6, an **open** phrase is a command rather than a search. It work
 - "go to Settings", "switch to YouTube", "take me to Prime Video"
 - "open YouTube and search lofi beats" — the optional second half types a query once the app is up
 
-Names are matched against the apps actually installed on the box, so a newly sideloaded APK can be opened by voice straight away. Spacing and small speech-recognition slips are tolerated ("smart tube", "netflik"), and an ambiguous name is not guessed. A short **Opening …** card confirms the command while the app comes to the front.
+Names are matched against the apps actually installed on the box, so a newly sideloaded APK can be opened by voice straight away. Spacing and small speech-recognition slips are tolerated ("smart tube", "netflik", "tisan tube" for TizenTube), and an ambiguous name is not guessed. A short **Opening …** card confirms the command while the app comes to the front.
 
-Anything that is not a confident "open <installed app>" is left alone: in a routed app the words go to the app as a search exactly as before, and in a Jio/preset app the stock assistant handles them untouched.
+A recognised command never falls through to a text field. If the spoken name matches no installed app, or matches more than one, the card says **App not installed** / **App name not recognised** and nothing is typed.
+
+Anything that is not a command keeps the old behaviour: in a routed app the words go to the app as a search exactly as before, and in a Jio/preset app the stock assistant handles them untouched.
 
 Two switches in the MicBridge settings screen control this:
 
 - **Open apps by voice** — on by default.
-- **Listen in every app** — on by default. In apps that keep the stock mic (Jio presets, Settings, the launcher, …) MicBridge only listens silently: the Jio screen stays visible and is replaced only when a command is recognised. Turn this off to run commands only in apps that are already routed.
+- **Listen in every app** — on by default. On the launcher the card covers the Jio screen and only a command is acted on; the Jio screen is closed afterwards instead of being left on screen. In the other Jio/preset apps MicBridge listens silently and hands anything that is not a command back to the stock assistant. Turn this off to run commands only in apps that are already routed.
 
 Commands cover opening apps (plus the optional search tail); home, back, volume and media are not voice commands.
 
@@ -254,17 +256,17 @@ search submit via LinearLayout#search_button
 
 If the second line says `-> blocked`, the app is excluded by the routing rules — use the MicBridge settings screen or `micbridge_allow` (see below). `overlay: listening over <label>` and `overlay: searching "<query>" in <label>` mark the animated card. If the log says `search via url in <pkg>` or `search via ACTION_SEARCH in <pkg>`, the app had no text field and its own search handler was opened. If it ends with `no text field in <pkg>` and no search line follows, the app has neither a field, a visible search entry, nor a known search URL; open its search screen first or add one with `micbridge_search`.
 
-A voice command from an app that keeps the stock mic logs a silent listen, then the launch:
+A voice command from an app that keeps the stock mic (here the launcher) logs the covered listen, then the launch:
 
 ```text
-voice overlay over com.klevico.monet -> silent listen
-overlay: silent listen over Launcher
-captured query: "open smarttube"
-command: "open smarttube" -> SmartTube (org.smarttube.stable)
+voice overlay over com.klevico.monet -> command only
+overlay: listening over Monet
+captured query: "open smart tube"
+command: "open smart tube" -> SmartTube (org.smarttube.stable)
 overlay: opening SmartTube
 ```
 
-`command: no installed app matches "…"` means the phrase was parsed as a command but no installed app was close enough, so it was delivered as a normal search instead.
+`command: no match for "…"` means the phrase was parsed as a command but no installed app was close enough; the card says **App not installed** and the text is not typed anywhere.
 
 The same log is appended to `/sdcard/Android/data/dev.dedsec.micbridge/files/micbridge.log`.
 

@@ -2,7 +2,7 @@
 
 **Voice input for sideloaded apps on Jio set-top boxes.**
 
-MicBridge makes the Jio remote's microphone work in apps that Jio never whitelisted — SmartTube, Nuvio, Kodi, Jellyfin, and anything else you sideload. It needs **no root** and does not modify the system partition.
+MicBridge makes the Jio remote's microphone work in apps that Jio never whitelisted — SmartTube, Nuvio, Kodi, Jellyfin, and anything else you sideload. It can also launch apps by voice: say **"open SmartTube"** from anywhere. It needs **no root** and does not modify the system partition.
 
 It was built and tested for the **JHSD200** (Android 11, SDK 30) running production Jio firmware, where the mic key is hard-wired to Jio's voice assistant. Not sure about other models you can try.
 
@@ -86,6 +86,8 @@ For every app that MicBridge routes, the stock Jio assistant screen is replaced 
 
 The card is an accessibility overlay: it cannot be focused or touched, so it never steals the mic key, and it is not shown for Jio/preset apps that keep stock behaviour. It is raised at full opacity on the mic key press itself, before the Jio window opens, so the stock assistant does not show through — even its fade-in was removed for this reason. If no Jio window ever appears (a dropped remote link, for example), the card removes itself after about two seconds instead of staying on screen. The bars are decorative — Jio owns the microphone while listening, so MicBridge cannot read the audio level. If your Jio build only exposes the final text, you see the animation until the query appears.
 
+A recognised voice command switches the same card to **Opening <app>** for about a second and a half; a command with a search tail becomes **Searching "…"** in the launched app.
+
 Prime Video restarts its "who's watching?" picker for every external search. MicBridge presses OK on the profile Prime highlights (the last one used) — it never selects a fixed profile — and keeps the card up across the picker.
 
 The same APK registers a handler for `RecognizerIntent.ACTION_RECOGNIZE_SPEECH`, so apps that ship their own mic button can launch a working recogniser.
@@ -116,6 +118,8 @@ MicBridge adds a remote-friendly settings app to the launcher ("MicBridge"). It 
 - **Only selected apps** — a pure allowlist. Switching to it seeds the list from whatever is enabled at that moment, so it does not start empty.
 
 The list shows every launchable app with its icon. Press **OK** on a row to toggle it; changes take effect on the next mic press, with no service restart. Pressing OK on a core app explains that it is never used.
+
+A **Voice commands** card above the list holds the two switches described in [Voice commands](#voice-commands).
 
 ### First-run setup
 
@@ -184,6 +188,23 @@ Press the mic key and speak. The firmware still starts the Jio assistant, but fo
 - **Zee5, Hotstar, Netflix:** after enabling them in the MicBridge settings screen, press mic anywhere — MicBridge opens their search screen, types the query and submits it.
 - **Nuvio and other apps:** open the app's search screen first if it does not expose a search entry point on the current screen.
 
+### Voice commands
+
+Starting with 1.6, an **open** phrase is a command rather than a search. It works from any screen the mic key reaches:
+
+- "open SmartTube", "launch Kodi", "start Jellyfin", "run Nuvio"
+- "go to Settings", "switch to YouTube", "take me to Prime Video"
+- "open YouTube and search lofi beats" — the optional second half types a query once the app is up
+
+Names are matched against the apps actually installed on the box, so a newly sideloaded APK can be opened by voice straight away. Spacing and small speech-recognition slips are tolerated ("smart tube", "netflik"), and an ambiguous name is not guessed. A short **Opening …** card confirms the command while the app comes to the front.
+
+Anything that is not a confident "open <installed app>" is left alone: in a routed app the words go to the app as a search exactly as before, and in a Jio/preset app the stock assistant handles them untouched.
+
+Two switches in the MicBridge settings screen control this:
+
+- **Open apps by voice** — on by default.
+- **Listen in every app** — on by default. In apps that keep the stock mic (Jio presets, Settings, the launcher, …) MicBridge only listens silently: the Jio screen stays visible and is replaced only when a command is recognised. Turn this off to run commands only in apps that are already routed.
+
 ### Injecting a query without speaking
 
 Useful for testing or for scripted setups:
@@ -204,6 +225,13 @@ To preview the card without speaking, add `--ez demo true`. It plays the listeni
 
 ```bash
 adb shell "am broadcast -a dev.dedsec.micbridge.TEST --es target org.smarttube.stable --es query 'hello' --ez demo true"
+```
+
+To exercise the voice-command path without a remote, add `--ez command true`. It parses and launches exactly like a spoken command:
+
+```bash
+adb shell "am broadcast -a dev.dedsec.micbridge.TEST --es query 'open smarttube' --ez command true"
+adb shell am broadcast -a dev.dedsec.micbridge.TEST --ez listapps true   # dump the app index
 ```
 
 ## Debugging
@@ -239,6 +267,18 @@ search submit via LinearLayout#search_button
 ```
 
 If the second line says `-> blocked`, the app is excluded by the routing rules — use the MicBridge settings screen or `micbridge_allow` (see below). `overlay: listening over <label>` and `overlay: searching "<query>" in <label>` mark the animated card. If the log says `search via url in <pkg>` or `search via ACTION_SEARCH in <pkg>`, the app had no text field and its own search handler was opened. If it ends with `no text field in <pkg>` and no search line follows, the app has neither a field, a visible search entry, nor a known search URL; open its search screen first or add one with `micbridge_search`.
+
+A voice command from an app that keeps the stock mic logs a silent listen, then the launch:
+
+```text
+voice overlay over com.klevico.monet -> silent listen
+overlay: silent listen over Launcher
+captured query: "open smarttube"
+command: "open smarttube" -> SmartTube (org.smarttube.stable)
+overlay: opening SmartTube
+```
+
+`command: no installed app matches "…"` means the phrase was parsed as a command but no installed app was close enough, so it was delivered as a normal search instead.
 
 The same log is appended to `/sdcard/Android/data/dev.dedsec.micbridge/files/micbridge.log`.
 
@@ -372,6 +412,7 @@ The stock mic path is untouched, so Jio apps keep working exactly as before.
 
 - The Jio assistant still launches underneath on every press. MicBridge covers it on routed apps by raising the card on the key press itself; on a very slow press a frame of the Jio window can still slip through. Jio/preset apps keep the stock overlay.
 - Requires the stock Jio voice assistant; removing or disabling it breaks the capture step.
+- Voice commands are limited to **open/launch/start/run/go to <app>** (optionally "and search/play <query>"). Home, back, volume and media keys are not voice commands.
 - Text delivery only — no cursor positioning, selection, or password fields.
 - Specific to the Jio firmware that hard-launches `com.android.app.jio.voiceassist`. Other vendors' boxes do not need it.
 

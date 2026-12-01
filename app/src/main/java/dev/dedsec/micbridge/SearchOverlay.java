@@ -116,6 +116,26 @@ final class SearchOverlay {
         hint.setText("Opening results\u2026");
     }
 
+    /** "Opening &lt;app&gt;" state for a voice command. */
+    void showAction(String pkg, String label) {
+        removeNow();
+        build(pkg, label);
+        if (root == null) return;
+        searching = true;
+        h.removeCallbacks(missedRunnable);
+        badge.stopPulse();
+        badge.setSearching(false);
+        wave.stop();
+        wave.setVisibility(View.GONE);
+        sweep.stop();
+        sweep.setVisibility(View.GONE);
+        status.setText("Opening");
+        query.setTextColor(ACCENT);
+        query.setText(label == null || label.isEmpty() ? pkg : label);
+        hint.setText("Voice command");
+        enter();
+    }
+
     /** Short "nothing recognised" state, then fades out by itself. */
     void showMissed() {
         if (root == null || dismissing) return;

@@ -33,6 +33,8 @@ final class Rules {
     static final String PREF_MODE = "mode";
     static final String PREF_ENABLED = "enabled";
     static final String PREF_DISABLED = "disabled";
+    static final String PREF_COMMANDS = "commands";
+    static final String PREF_COMMANDS_ANYWHERE = "commands_anywhere";
 
     static final String MODE_ALL = "all";
     static final String MODE_SELECTED = "selected";
@@ -93,6 +95,29 @@ final class Rules {
     static Set<String> disabled(Context c) {
         return new HashSet<>(prefs(c).getStringSet(PREF_DISABLED,
                 Collections.<String>emptySet()));
+    }
+
+    // ---- voice commands -------------------------------------------------
+
+    /** "open smarttube" style commands, on by default. */
+    static boolean commands(Context c) {
+        return prefs(c).getBoolean(PREF_COMMANDS, true);
+    }
+
+    static void setCommands(Context c, boolean on) {
+        prefs(c).edit().putBoolean(PREF_COMMANDS, on).apply();
+    }
+
+    /**
+     * Also listen in apps that keep the stock mic behaviour. With this off,
+     * commands only work where the mic key is already routed.
+     */
+    static boolean commandsAnywhere(Context c) {
+        return prefs(c).getBoolean(PREF_COMMANDS_ANYWHERE, true);
+    }
+
+    static void setCommandsAnywhere(Context c, boolean on) {
+        prefs(c).edit().putBoolean(PREF_COMMANDS_ANYWHERE, on).apply();
     }
 
     /**

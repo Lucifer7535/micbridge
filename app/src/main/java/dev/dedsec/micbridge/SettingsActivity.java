@@ -92,6 +92,8 @@ public class SettingsActivity extends Activity {
 
         root.addView(setupCard(), lp(0, 0, 0, 16));
 
+        root.addView(commandsCard(), lp(0, 0, 0, 14));
+
         root.addView(text("Use the mic in", 15, MUTED), lp(0, 0, 0, 4));
 
         modes = new RadioGroup(this);
@@ -249,6 +251,60 @@ public class SettingsActivity extends Activity {
                 + "accessibility needs its switch turned on once.",
                 12, MUTED), lp(0, 7, 0, 0));
         return card;
+    }
+
+    private View commandsCard() {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(20), dp(15), dp(20), dp(13));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(CARD);
+        bg.setCornerRadius(dp(18));
+        bg.setStroke(Math.max(1, dp(1)), 0xFF1E2630);
+        card.setBackground(bg);
+
+        TextView title = text("VOICE COMMANDS", 12, MUTED);
+        title.setTypeface(null, android.graphics.Typeface.BOLD);
+        title.setLetterSpacing(0.14f);
+        card.addView(title);
+
+        CheckBox open = check("Open apps by voice (\u201copen SmartTube\u201d)",
+                Rules.commands(this));
+        open.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(android.widget.CompoundButton b, boolean on) {
+                Rules.setCommands(SettingsActivity.this, on);
+            }
+        });
+        card.addView(open, lp(0, 6, 0, 0));
+
+        CheckBox anywhere = check("Listen in every app",
+                Rules.commandsAnywhere(this));
+        anywhere.setOnCheckedChangeListener(
+                new android.widget.CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(android.widget.CompoundButton b, boolean on) {
+                Rules.setCommandsAnywhere(SettingsActivity.this, on);
+            }
+        });
+        card.addView(anywhere);
+
+        card.addView(text("App names come from what is installed. Anything that is "
+                + "not \u201copen <app>\u201d still goes to the app as a search, and "
+                + "outside routed apps the Jio screen stays visible.",
+                12, MUTED), lp(0, 6, 0, 0));
+        return card;
+    }
+
+    private CheckBox check(String label, boolean on) {
+        CheckBox c = new CheckBox(this);
+        c.setText(label);
+        c.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        c.setTextColor(TEXT);
+        c.setChecked(on);
+        c.setButtonTintList(ColorStateList.valueOf(ACCENT));
+        c.setPadding(0, dp(2), 0, dp(2));
+        return c;
     }
 
     private LinearLayout setupRow(String name, TextView state, Button action) {

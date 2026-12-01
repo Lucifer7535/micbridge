@@ -91,6 +91,8 @@ public class MicA11yService extends AccessibilityService {
     private long keyAppAt;
 
     private boolean busy;
+    /** Silent listen: no card, only a recognised command is acted on. */
+    private boolean captureSilent;
     /** Card shown on the key-down itself, before the Jio window appears. */
     private boolean earlyCard;
     private String earlyTarget = "";
@@ -128,10 +130,14 @@ public class MicA11yService extends AccessibilityService {
                 + " disabled=" + Rules.disabled(this).size()
                 + "; allow=" + allowSetting() + " block=" + blockSetting()
                 + " search=" + searchSetting());
+        L.f(this, "commands: on=" + Rules.commands(this)
+                + " anywhere=" + Rules.commandsAnywhere(this));
 
         // Debug hook: adb shell am broadcast -a dev.dedsec.micbridge.TEST
         //   --es query "some text"   (deliver directly)
         //   --es target <pkg>        (override the foreground app)
+        //   --ez command true        (run "open <app>" instead of delivering)
+        //   --ez listapps true       (dump the voice-command app index)
         //   (no extra)               (capture from the open Jio overlay)
         try {
             registerReceiver(new BroadcastReceiver() {
@@ -141,6 +147,23 @@ public class MicA11yService extends AccessibilityService {
                     String q = i.getStringExtra("query");
                     L.f(MicA11yService.this, "TEST target=" + t
                             + " query=" + q + " blocked=" + isBlocked(t));
+                    if (i.getBooleanExtra("listapps", false)) {
+                        List<AppIndex.App> all = AppIndex.all(MicA11yService.this);
+                        L.f(MicA11yService.this, "TEST apps: " + all.size());
+                        for (int k = 0; k < all.size(); k++) {
+                            AppIndex.App a = all.get(k);
+                            L.f(MicA11yService.this, "TEST app " + a.label
+                                    + " -> " + a.pkg);
+                        }
+                        return;
+                    }
+                    if (i.getBooleanExtra("command", false)) {
+                        L.f(MicA11yService.this, "TEST command: " + q);
+                        if (q == null || !runCommand(q)) {
+                            L.f(MicA11yService.this, "TEST not an app command: " + q);
+                        }
+                        return;
+                    }
                     if (i.getBooleanExtra("demo", false)) {
                         // Visual test hook: listening -> searching -> fade,
                         // without needing the Jio overlay or a spoken query.
@@ -213,7 +236,7 @@ public class MicA11yService extends AccessibilityService {
         if (target.isEmpty()) return;
 
         boolean blocked = isBlocked(target);
-        if (blocked) {
+        if (blocked && !(Rules.commands(this) && Rules.commandsAnywhere(this))) {
             clearEarlyCard();
             if (now - lastBlockedLog > 3000) {
                 lastBlockedLog = now;
@@ -222,8 +245,9 @@ public class MicA11yService extends AccessibilityService {
             }
             return;
         }
-        L.f(this, "voice overlay over " + target + " -> capturing");
-        startCapture(target);
+        L.f(this, "voice overlay over " + target
+                + (blocked ? " -> silent listen" : " -> capturing"));
+        startCapture(target, blocked);
     }
 
     private String resolveTarget(long now) {
@@ -365,7 +389,9 @@ public class MicA11yService extends AccessibilityService {
                         return;
                     }
 
-                    if (isBlocked(target)) {
+                    boolean blocked = isBlocked(target);
+                    if (blocked && !(Rules.commands(MicA11yService.this)
+                            && Rules.commandsAnywhere(MicA11yService.this))) {
                         clearEarlyCard();
                         if (now - lastBlockedLog > 3000) {
                             lastBlockedLog = now;
@@ -374,8 +400,9 @@ public class MicA11yService extends AccessibilityService {
                         }
                     } else {
                         L.f(MicA11yService.this,
-                                "voice overlay over " + target + " (watched) -> capturing");
-                        startCapture(target);
+                                "voice overlay over " + target + " (watched) -> "
+                                        + (blocked ? "silent listen" : "capturing"));
+                        startCapture(target, blocked);
                     }
                 } else {
                     watchForOverlay(keyTarget, attempt + 1);
@@ -397,6 +424,7 @@ public class MicA11yService extends AccessibilityService {
         // Never leave the full-screen card stranded if the binding drops.
         destroyOverlay();
         busy = false;
+        captureSilent = false;
         earlyCard = false;
         earlyTarget = "";
     }
@@ -484,13 +512,23 @@ public class MicA11yService extends AccessibilityService {
     // ---- query capture -------------------------------------------------
 
     private void startCapture(String target) {
+        startCapture(target, false);
+    }
+
+    /**
+     * @param silent true for apps that keep the stock mic behaviour: listen
+     *               without covering the Jio UI and only act on a recognised
+     *               "open &lt;app&gt;" command.
+     */
+    private void startCapture(String target, boolean silent) {
         // The listening card may already be on screen from the key-down.
         // Rebuilding it would re-run the entrance animation and flash.
-        boolean reuseCard = earlyCard && overlayShowing()
+        boolean reuseCard = !silent && earlyCard && overlayShowing()
                 && earlyTarget != null && earlyTarget.equals(target);
         earlyCard = false;
         earlyTarget = "";
         busy = true;
+        captureSilent = silent;
         lastTrigger = System.currentTimeMillis();
         lastQuery = null;
         stableCount = 0;
@@ -500,7 +538,9 @@ public class MicA11yService extends AccessibilityService {
         overlaySeen = false;
         overlayAbsentCount = 0;
         currentQuery = "";
-        if (reuseCard) {
+        if (silent) {
+            L.f(this, "overlay: silent listen over " + appLabel(target));
+        } else if (reuseCard) {
             L.f(this, "overlay: listening over " + appLabel(target) + " (early)");
         } else {
             showListening(target);
@@ -513,6 +553,7 @@ public class MicA11yService extends AccessibilityService {
             L.f(this, "capture timeout");
             overlayMissed();
             busy = false;
+            captureSilent = false;
             return;
         }
 
@@ -538,8 +579,7 @@ public class MicA11yService extends AccessibilityService {
                         || hasId(JIO_VA + ":id/title");
                 if ((finalUi && stableCount >= 1) || stableCount >= 2) {
                     L.f(this, "captured query: \"" + lastQuery + "\" (finalUi=" + finalUi + ")");
-                    showSearchingCard(target, lastQuery);
-                    deliver(target, lastQuery);
+                    finishCapture(target, lastQuery);
                     return;
                 }
             }
@@ -549,12 +589,12 @@ public class MicA11yService extends AccessibilityService {
             if (overlayAbsentCount >= 2) {
                 if (lastQuery != null && plausibleQuery(lastQuery)) {
                     L.f(this, "overlay closed with query: \"" + lastQuery + "\" -> delivering");
-                    showSearchingCard(target, lastQuery);
-                    deliver(target, lastQuery);
+                    finishCapture(target, lastQuery);
                 } else if (tick > 6) {   // ~900 ms, allow a late event
                     L.f(this, "overlay closed before a query appeared (top=" + top + ")");
                     overlayMissed();
                     busy = false;
+                    captureSilent = false;
                 } else {
                     h.postDelayed(new Runnable() {
             @Override
@@ -567,12 +607,128 @@ public class MicA11yService extends AccessibilityService {
             L.f(this, "overlay never appeared after mic press");
             hideOverlay();
             busy = false;
+            captureSilent = false;
             return;
         }
         h.postDelayed(new Runnable() {
             @Override
             public void run() { poll(target, tick + 1); }
         }, 300);
+    }
+
+    // ---- voice commands ------------------------------------------------
+
+    /**
+     * Final transcript for the current capture. A recognised command runs;
+     * everything else keeps the pre-1.6 behaviour (typed into the foreground
+     * app), while a silent capture simply ends without touching the UI.
+     */
+    private void finishCapture(final String target, final String text) {
+        if (runCommand(text)) return;
+        if (!captureSilent) {
+            showSearchingCard(target, text);
+            deliver(target, text);
+            return;
+        }
+        L.f(this, "silent listen over " + target + ": not a command");
+        hideOverlay();
+        busy = false;
+        captureSilent = false;
+    }
+
+    /** Parses and executes "open &lt;app&gt;"; false when it is not a command. */
+    private boolean runCommand(String text) {
+        if (!Rules.commands(this)) return false;
+        CommandParser.Command cmd = CommandParser.parse(text);
+        if (cmd == null) return false;
+
+        AppIndex.App app = AppIndex.resolve(this, cmd.appText);
+        if (app == null) {
+            L.f(this, "command: no installed app matches \"" + cmd.appText + "\"");
+            return false;
+        }
+
+        L.f(this, "command: \"" + text + "\" -> " + app.label + " (" + app.pkg + ")");
+        busy = true;
+        captureSilent = false;
+        lastQuery = null;
+        stableCount = 0;
+        overlaySeen = false;
+        overlayAbsentCount = 0;
+        keyApp = "";
+        showActionCard(app.pkg, app.label);
+        runLaunch(app.pkg, 0);
+
+        final String pkg = app.pkg;
+        if (cmd.extraText != null) {
+            final String q = cmd.extraText;
+            h.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    showSearchingCard(pkg, q);
+                    deliver(pkg, q);
+                }
+            }, 900);
+        } else {
+            runLaunch(pkg, 0);
+        }
+        return true;
+    }
+
+    /** Launch attempts before the card gives up and uncovers the screen. */
+    private static final int LAUNCH_TRIES = 4;
+
+    /**
+     * Launches the app, then watches the foreground: the Jio window
+     * sometimes reacts to the same spoken text and comes back on top after
+     * the transcript is read, so it is closed and the app re-launched.
+     */
+    private void runLaunch(final String pkg, final int attempt) {
+        if (!CommandExecutor.launch(this, pkg)) {
+            finishCommand();
+            return;
+        }
+        h.postDelayed(new Runnable() {
+            @Override
+            public void run() { checkLaunch(pkg, attempt); }
+        }, 1200);
+    }
+
+    private void checkLaunch(final String pkg, final int attempt) {
+        String top = activeAppPackage();
+        if (pkg.equals(top)) {
+            // The app is up; let the card sit for a beat so the name is read.
+            h.postDelayed(new Runnable() {
+                @Override
+                public void run() { finishCommand(); }
+            }, 500);
+            return;
+        }
+        if (attempt + 1 >= LAUNCH_TRIES) {
+            L.f(this, "command: " + pkg + " never reached the foreground (top=" + top + ")");
+            finishCommand();
+            return;
+        }
+        if (JIO_VA.equals(top)) {
+            L.f(MicA11yService.this,
+                    "command: Jio window on top, re-launching " + pkg);
+            performGlobalAction(GLOBAL_ACTION_BACK);
+            h.postDelayed(new Runnable() {
+                @Override
+                public void run() { runLaunch(pkg, attempt + 1); }
+            }, 300);
+            return;
+        }
+        // Still starting up (or a splash window); look again shortly.
+        h.postDelayed(new Runnable() {
+            @Override
+            public void run() { checkLaunch(pkg, attempt + 1); }
+        }, 900);
+    }
+
+    private void finishCommand() {
+        hideOverlay();
+        busy = false;
     }
 
     /** Reads the recognised query out of the Jio overlay, or null. */
@@ -1246,6 +1402,16 @@ public class MicA11yService extends AccessibilityService {
             }
         } catch (Throwable t) {
             L.f(this, "overlay searching failed: " + t);
+        }
+    }
+
+    /** Shows the "Opening &lt;app&gt;" card for a voice command. */
+    private void showActionCard(String pkg, String label) {
+        try {
+            overlay().showAction(pkg, label);
+            L.f(this, "overlay: opening " + label);
+        } catch (Throwable t) {
+            L.f(this, "overlay action failed: " + t);
         }
     }
 

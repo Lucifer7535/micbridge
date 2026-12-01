@@ -105,6 +105,8 @@ public class MicA11yService extends AccessibilityService {
     private long lastTrigger;
     private long lastBlockedLog;
     private String lastQuery;
+    /** When lastQuery last changed; the recognition is only final after a pause. */
+    private long lastQueryAt;
     private int stableCount;
     private boolean overlaySeen;
     private int overlayAbsentCount;
@@ -344,6 +346,7 @@ public class MicA11yService extends AccessibilityService {
             stableCount++;
         } else {
             lastQuery = q;
+            lastQueryAt = System.currentTimeMillis();
             stableCount = 0;
         }
     }
@@ -572,6 +575,7 @@ public class MicA11yService extends AccessibilityService {
         silentCapture = silent;
         lastTrigger = System.currentTimeMillis();
         lastQuery = null;
+        lastQueryAt = 0;
         stableCount = 0;
         searchClicks = 0;
         searchTried = false;
@@ -616,11 +620,19 @@ public class MicA11yService extends AccessibilityService {
             }
             if (lastQuery != null) {
                 // The result screen carries a banner/title; prefer that, and
-                // fall back to a text that stayed unchanged for ~600 ms.
+                // fall back to a text that stayed unchanged for a while.
+                // 0.6 s was far too eager: the recogniser pauses between
+                // phrases, so "open smart tube and search" went off before
+                // the query was spoken. Wait for the Jio window to close
+                // (above) or for a long stall; a command that stops at "and
+                // search" gets an even longer one.
                 boolean finalUi = hasId(JIO_VA + ":id/banner_layout")
                         || hasId(JIO_VA + ":id/title");
-                if ((finalUi && stableCount >= 1) || stableCount >= 2) {
-                    L.f(this, "captured query: \"" + lastQuery + "\" (finalUi=" + finalUi + ")");
+                long stableMs = System.currentTimeMillis() - lastQueryAt;
+                long stall = CommandParser.looksIncomplete(lastQuery) ? 6000 : 3000;
+                if ((finalUi && stableMs >= 300) || stableMs >= stall) {
+                    L.f(this, "captured query: \"" + lastQuery + "\" (finalUi="
+                            + finalUi + ", stable=" + stableMs + "ms)");
                     finishCapture(target, lastQuery);
                     return;
                 }
@@ -732,6 +744,7 @@ public class MicA11yService extends AccessibilityService {
         captureCommandOnly = false;
         silentCapture = false;
         lastQuery = null;
+        lastQueryAt = 0;
         stableCount = 0;
         overlaySeen = false;
         overlayAbsentCount = 0;

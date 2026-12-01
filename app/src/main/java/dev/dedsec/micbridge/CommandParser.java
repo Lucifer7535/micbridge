@@ -92,6 +92,30 @@ final class CommandParser {
         return new Command(rest, extra);
     }
 
+    /**
+     * True when the transcript plainly stops mid-phrase, e.g. the recogniser
+     * has delivered "open smart tube and search" but the query after it is
+     * still coming. Such a text must not be treated as final.
+     */
+    static boolean looksIncomplete(String raw) {
+        String s = clean(raw).toLowerCase(Locale.US);
+        boolean command = false;
+        for (int i = 0; i < OPEN_VERBS.length; i++) {
+            String v = OPEN_VERBS[i];
+            if (s.equals(v) || s.startsWith(v + " ")) {
+                command = true;
+                break;
+            }
+        }
+        if (!command) return false;
+        if (s.endsWith(" and")) return true;
+        for (int i = 0; i < CHAIN_VERBS.length; i++) {
+            // "… and search" / "… and look for" with no query yet.
+            if (s.endsWith(" " + CHAIN_VERBS[i])) return true;
+        }
+        return false;
+    }
+
     /** Collapses whitespace and trims quotes/punctuation the ASR likes to add. */
     private static String clean(String raw) {
         if (raw == null) return "";

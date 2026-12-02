@@ -48,6 +48,7 @@ public class SettingsActivity extends Activity {
     private static final int ID_MODE_ALL = 1001;
     private static final int ID_MODE_SELECTED = 1002;
     private static final int REQ_MIC = 2001;
+    private static final int REQ_UNKNOWN_SOURCES = 2002;
 
     private static final String PREF_SETUP_SEEN = "setup_seen";
     private static final String PREF_OPENED_A11Y = "opened_a11y";
@@ -68,6 +69,16 @@ public class SettingsActivity extends Activity {
     private TextView a11yHint;
     private Button micButton;
     private Button a11yButton;
+    private View setupCardView;
+    private LinearLayout micRow;
+    private LinearLayout a11yRow;
+    private TextView updateStatus;
+    private Button updateCheckButton;
+    private Button updateNowButton;
+    private CheckBox updateAuto;
+    private View rebindNotice;
+    private UpdateChecker.UpdateInfo pendingUpdate;
+    private boolean pendingInstallAfterGrant;
     private ListView list;
     private Adapter adapter;
     private boolean loading = true;
@@ -90,7 +101,10 @@ public class SettingsActivity extends Activity {
         root.addView(text("Choose which apps receive the remote's microphone key.",
                 16, MUTED), lp(0, 0, 0, 10));
 
-        root.addView(setupCard(), lp(0, 0, 0, 16));
+        setupCardView = setupCard();
+        root.addView(setupCardView, lp(0, 0, 0, 16));
+
+        root.addView(updatesCard(), lp(0, 0, 0, 14));
 
         root.addView(commandsCard(), lp(0, 0, 0, 14));
 
@@ -160,13 +174,31 @@ public class SettingsActivity extends Activity {
 
         reload();
         firstRunSetup();
+        maybeAutoCheck();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
         updateSetup();
+        updateRebindNotice();
         if (adapter != null) reload();
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_UNKNOWN_SOURCES) return;
+        if (pendingInstallAfterGrant) {
+            pendingInstallAfterGrant = false;
+            if (UpdateInstaller.canInstall(this)) {
+                // Only continue when the grant is actually present.
+                beginDownload();
+            } else {
+                setUpdateStatus("Install permission not granted");
+                if (updateNowButton != null) updateNowButton.setEnabled(true);
+            }
+        }
     }
 
     private void reload() {
@@ -225,7 +257,7 @@ public class SettingsActivity extends Activity {
                 requestMicOrSettings();
             }
         });
-        LinearLayout micRow = setupRow("Microphone", micState, micButton);
+        micRow = setupRow("Microphone", micState, micButton);
         card.addView(micRow, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -237,7 +269,7 @@ public class SettingsActivity extends Activity {
                 openAccessibilitySettings();
             }
         });
-        LinearLayout a11yRow = setupRow("Accessibility", a11yState, a11yButton);
+        a11yRow = setupRow("Accessibility", a11yState, a11yButton);
         card.addView(a11yRow, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -251,6 +283,179 @@ public class SettingsActivity extends Activity {
                 + "accessibility needs its switch turned on once.",
                 12, MUTED), lp(0, 7, 0, 0));
         return card;
+    }
+
+    // ---- updates (GitHub Releases self-update) -------------------------
+
+    private View updatesCard() {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(20), dp(15), dp(20), dp(13));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(CARD);
+        bg.setCornerRadius(dp(18));
+        bg.setStroke(Math.max(1, dp(1)), 0xFF1E2630);
+        card.setBackground(bg);
+
+        TextView title = text("UPDATES", 12, MUTED);
+        title.setTypeface(null, android.graphics.Typeface.BOLD);
+        title.setLetterSpacing(0.14f);
+        card.addView(title);
+
+        card.addView(text("MicBridge " + UpdateChecker.currentVersionName(this),
+                14, TEXT), lp(0, 6, 0, 0));
+
+        updateStatus = text("", 12, MUTED);
+        updateStatus.setPadding(0, dp(4), 0, dp(4));
+        card.addView(updateStatus);
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+
+        updateCheckButton = smallButton("Check for updates");
+        updateCheckButton.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { userCheck(); }
+        });
+        row.addView(updateCheckButton);
+
+        updateNowButton = smallButton("Update now");
+        updateNowButton.setVisibility(View.GONE);
+        updateNowButton.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { startUpdate(); }
+        });
+        row.addView(updateNowButton, lp(12, 0, 0, 0));
+        card.addView(row);
+
+        updateAuto = check("Check for updates automatically",
+                UpdateChecker.autoCheck(this));
+        updateAuto.setOnCheckedChangeListener(
+                new android.widget.CompoundButton.OnCheckedChangeListener() {
+            @Override public void onCheckedChanged(android.widget.CompoundButton b, boolean on) {
+                UpdateChecker.setAutoCheck(SettingsActivity.this, on);
+            }
+        });
+        card.addView(updateAuto, lp(0, 6, 0, 0));
+
+        // Post-update notice: installing an app drops accessibility on this
+        // firmware; nothing inside the app can re-enable it.
+        rebindNotice = text("Update installed. Turn Accessibility back on: "
+                + "Device Preferences \u2192 Accessibility \u2192 MicBridge, then BACK.",
+                12, AMBER);
+        rebindNotice.setPadding(0, dp(8), 0, dp(4));
+        rebindNotice.setVisibility(View.GONE);
+        card.addView(rebindNotice);
+
+        Button dismiss = smallButton("OK");
+        dismiss.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                clearJustInstalled();
+                updateRebindNotice();
+            }
+        });
+        card.addView(dismiss, lp(0, 4, 0, 0));
+        // keep the OK button paired with the notice
+        dismiss.setVisibility(View.GONE);
+        dismissNotice = dismiss;
+
+        card.addView(text("Checks GitHub releases for a newer signed build. "
+                + "Android always asks once on its own install screen; "
+                + "nothing installs silently.", 11, MUTED), lp(0, 6, 0, 0));
+        return card;
+    }
+
+    private Button dismissNotice;
+
+    private void updateRebindNotice() {
+        boolean show = getSharedPreferences(Rules.PREFS, MODE_PRIVATE)
+                .getBoolean(UpdateChecker.PREF_JUST_INSTALLED, false)
+                && !a11yEnabled();
+        if (rebindNotice != null) rebindNotice.setVisibility(show ? View.VISIBLE : View.GONE);
+        if (dismissNotice != null) dismissNotice.setVisibility(show ? View.VISIBLE : View.GONE);
+        // If accessibility is already back on, no need to nag.
+        if (getSharedPreferences(Rules.PREFS, MODE_PRIVATE)
+                .getBoolean(UpdateChecker.PREF_JUST_INSTALLED, false) && a11yEnabled()) {
+            clearJustInstalled();
+        }
+    }
+
+    private void clearJustInstalled() {
+        getSharedPreferences(Rules.PREFS, MODE_PRIVATE).edit()
+                .remove(UpdateChecker.PREF_JUST_INSTALLED).apply();
+    }
+
+    // ---- update logic --------------------------------------------------
+
+    private void maybeAutoCheck() {
+        if (!UpdateChecker.autoCheck(this)) return;
+        long last = getSharedPreferences(Rules.PREFS, MODE_PRIVATE)
+                .getLong(UpdateChecker.PREF_LAST_CHECK, 0);
+        if (System.currentTimeMillis() - last < UpdateChecker.CHECK_INTERVAL_MS) return;
+        doCheck(true);
+    }
+
+    private void userCheck() { doCheck(false); }
+
+    private void doCheck(final boolean silent) {
+        getSharedPreferences(Rules.PREFS, MODE_PRIVATE).edit()
+                .putLong(UpdateChecker.PREF_LAST_CHECK, System.currentTimeMillis()).apply();
+        setUpdateStatus("Checking\u2026");
+        if (updateCheckButton != null) updateCheckButton.setEnabled(false);
+        if (updateNowButton != null) updateNowButton.setVisibility(View.GONE);
+        pendingUpdate = null;
+
+        UpdateChecker.checkAsync(this, new UpdateChecker.Callback() {
+            @Override public void onResult(UpdateChecker.UpdateInfo info, String error) {
+                if (updateCheckButton != null) updateCheckButton.setEnabled(true);
+                if (error != null) {
+                    // Silent background checks fail quietly.
+                    setUpdateStatus(silent ? "" : "Couldn't check: " + error);
+                    return;
+                }
+                if (info == null || info.upToDate) {
+                    setUpdateStatus("Up to date");
+                    return;
+                }
+                pendingUpdate = info;
+                setUpdateStatus("Update available: v" + info.version);
+                if (updateNowButton != null) {
+                    updateNowButton.setEnabled(true);
+                    updateNowButton.setVisibility(View.VISIBLE);
+                }
+            }
+        });
+    }
+
+    private void startUpdate() {
+        if (pendingUpdate == null || pendingUpdate.downloadUrl == null) return;
+        // Unknown-apps box only when the grant is not already present.
+        if (!UpdateInstaller.canInstall(this)) {
+            pendingInstallAfterGrant = true;
+            UpdateInstaller.openUnknownSourcesSettings(this, REQ_UNKNOWN_SOURCES);
+            return;
+        }
+        beginDownload();
+    }
+
+    private void beginDownload() {
+        if (pendingUpdate == null) return;
+        if (updateNowButton != null) updateNowButton.setEnabled(false);
+        if (updateCheckButton != null) updateCheckButton.setEnabled(false);
+        setUpdateStatus("Downloading\u2026");
+        UpdateInstaller.updateFromUrl(this, pendingUpdate.downloadUrl,
+                pendingUpdate.sha256, new UpdateInstaller.Listener() {
+            @Override public void onPhase(String phase) { setUpdateStatus(phase); }
+            @Override public void onStaged() { setUpdateStatus("Installing\u2026"); }
+            @Override public void onError(String error) {
+                setUpdateStatus("Update failed: " + error);
+                if (updateNowButton != null) updateNowButton.setEnabled(true);
+                if (updateCheckButton != null) updateCheckButton.setEnabled(true);
+            }
+        });
+    }
+
+    private void setUpdateStatus(String s) {
+        if (updateStatus != null) updateStatus.setText(s);
     }
 
     private View commandsCard() {
@@ -409,23 +614,25 @@ public class SettingsActivity extends Activity {
             micState.setText(mic ? "Granted" : "Not granted");
             micState.setTextColor(mic ? GREEN : AMBER);
         }
-        if (micButton != null) {
-            micButton.setVisibility(mic ? View.GONE : View.VISIBLE);
-        }
         if (a11yState != null) {
             a11yState.setText(a11y ? "On" : "Off");
             a11yState.setTextColor(a11y ? GREEN : AMBER);
         }
         if (a11yButton != null) {
-            a11yButton.setText(a11y ? "Settings" : "Turn on");
+            a11yButton.setText("Turn on");
         }
-        if (a11yHint != null) {
-            a11yHint.setVisibility(a11y ? View.GONE : View.VISIBLE);
+
+        // Permission box only when something is missing. Everything granted
+        // -> no box at all; only the missing row(s) appear otherwise. Never
+        // ask for (or show) a permission that is already granted.
+        if (setupCardView != null) {
+            setupCardView.setVisibility(mic && a11y ? View.GONE : View.VISIBLE);
         }
-        if (setupTitle != null) {
-            setupTitle.setText(mic && a11y ? "SETUP COMPLETE" : "SETUP");
-            setupTitle.setTextColor(mic && a11y ? GREEN : MUTED);
-        }
+        if (micRow != null) micRow.setVisibility(mic ? View.GONE : View.VISIBLE);
+        if (micButton != null) micButton.setVisibility(mic ? View.GONE : View.VISIBLE);
+        if (a11yRow != null) a11yRow.setVisibility(a11y ? View.GONE : View.VISIBLE);
+        if (a11yHint != null) a11yHint.setVisibility(a11y ? View.GONE : View.VISIBLE);
+        if (setupTitle != null) setupTitle.setText("SETUP");
     }
 
     private boolean a11yEnabled() {

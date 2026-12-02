@@ -151,6 +151,16 @@ public class MicA11yService extends AccessibilityService {
         try {
             registerReceiver(new BroadcastReceiver() {
                 @Override public void onReceive(Context c, Intent i) {
+                    // Test hook: point update checks at any endpoint serving
+                    // GitHub-style "latest release" JSON; empty clears it.
+                    if (i.hasExtra("updateurl")) {
+                        String u = i.getStringExtra("updateurl");
+                        c.getSharedPreferences(Rules.PREFS, Context.MODE_PRIVATE).edit()
+                                .putString(UpdateChecker.PREF_URL_OVERRIDE,
+                                        u == null ? "" : u).apply();
+                        L.f(MicA11yService.this, "update url override: " + u);
+                        return;
+                    }
                     String t = i.getStringExtra("target");
                     if (t == null || t.isEmpty()) t = lastApp;
                     String q = i.getStringExtra("query");

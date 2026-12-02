@@ -133,6 +133,24 @@ adb install -r micbridge.apk
 
 Installing an APK kills the accessibility binding, so **the service must be enabled again after every install or update**. The app's setup card opens the right screen for you; the adb steps below are the manual equivalent.
 
+## Updating
+
+MicBridge can update itself from GitHub Releases. On **MicBridge settings** open the **UPDATES** card:
+
+- **Check for updates** queries `https://api.github.com/repos/Lucifer7535/micbridge/releases/latest`, reads the `micbridge.apk` asset, and compares it with the installed `versionName`. A newer signed build shows **Update available: vX.Y.Z**.
+- **Update now** downloads the APK to app-private storage, verifies the `sha256` published by GitHub, checks the package name, a strictly higher `versionCode`, and **the same signing key** as the installed app, then hands it to Android's installer via `PackageInstaller`.
+- **Check for updates automatically** (default on) does at most one check per day; it only *notices*, it never installs by itself.
+
+Nothing is installed silently. **Android always asks once on its own install screen.** Android 11+ requires the per-app **"install unknown apps"** grant for MicBridge (`REQUEST_INSTALL_PACKAGES` + `canRequestPackageInstalls()`); that screen is shown **only when the grant is missing**, and you return to a one-tap **Update now**. Without root MicBridge cannot grant itself `android.permission.INSTALL_PACKAGES`. `INTERNET` is a normal permission (no dialog). A **permission/setup box only ever appears when the permission it covers is not already granted.**
+
+Installing an update kills the accessibility binding on this firmware and nothing inside an app can re-enable it, so after an update re-enable **MicBridge** in accessibility (the app shows the same path) or use the adb rebind steps below.
+
+adb equivalent for updating (no in-app grant needed if you install from adb):
+
+```bash
+adb install -r micbridge.apk   # then re-enable accessibility below
+```
+
 ### Enable the accessibility service manually
 
 Normally the in-app setup card takes you here; these commands are for headless or scripted installs. Keep whatever stock services are already listed — on our JHSD200 that is `com.iwedia.ledmanager/...KeyEventMonitorService` and `com.klevico.monet/...LauncherAccessibilityService`; other boxes ship different ones. Replacing the list with only MicBridge will break the remote and launcher keys.

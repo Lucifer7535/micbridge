@@ -24,15 +24,15 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.accessibility.AccessibilityManager;
-import android.widget.AdapterView;
-import android.widget.BaseAdapter;
 import android.widget.Button;
-import android.widget.CheckBox;
+import android.widget.CompoundButton;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.RadioButton;
-import android.widget.RadioGroup;
+import android.widget.ScrollView;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -45,8 +45,6 @@ import java.util.List;
  */
 public class SettingsActivity extends Activity {
 
-    private static final int ID_MODE_ALL = 1001;
-    private static final int ID_MODE_SELECTED = 1002;
     private static final int REQ_MIC = 2001;
     private static final int REQ_UNKNOWN_SOURCES = 2002;
 
@@ -61,7 +59,6 @@ public class SettingsActivity extends Activity {
     private static final int GREEN = 0xFF6EE7A8;
     private static final int AMBER = 0xFFF59E0B;
 
-    private RadioGroup modes;
     private TextView summary;
     private TextView setupTitle;
     private TextView micState;
@@ -72,17 +69,25 @@ public class SettingsActivity extends Activity {
     private View setupCardView;
     private LinearLayout micRow;
     private LinearLayout a11yRow;
+
+    private LinearLayout modeAllRow;
+    private LinearLayout modeSelRow;
+    private LinearLayout chooseAppsRow;
+    private CompoundButton modeAllCheck;
+    private CompoundButton modeSelCheck;
+    private CompoundButton commandsCheck;
+    private CompoundButton anywhereCheck;
+    private CompoundButton updateAuto;
+
     private TextView updateStatus;
-    private Button updateCheckButton;
-    private Button updateNowButton;
-    private CheckBox updateAuto;
+    private TextView updateNowSub;
+    private View updateNowRow;
     private View rebindNotice;
+    private View dismissNotice;
     private UpdateChecker.UpdateInfo pendingUpdate;
     private boolean pendingInstallAfterGrant;
-    private ListView list;
-    private Adapter adapter;
-    private boolean loading = true;
     private boolean micDenied;
+    private View scroll;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -92,87 +97,130 @@ public class SettingsActivity extends Activity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(BG);
-        root.setPadding(dp(48), dp(24), dp(48), dp(16));
+        // TV safe area: 5% of a 1920x1080 screen.
+        root.setPadding(dp(48), dp(20), dp(48), dp(28));
 
-        TextView title = text("MicBridge", 30, TEXT);
+        TextView title = text("MicBridge", 26, TEXT);
         title.setTypeface(null, android.graphics.Typeface.BOLD);
         root.addView(title);
 
-        root.addView(text("Choose which apps receive the remote's microphone key.",
-                16, MUTED), lp(0, 0, 0, 10));
+        root.addView(text("Voice input for sideloaded apps", 13, MUTED),
+                lp(0, 0, 0, 10));
+
+        // One full-width focus target per setting: UP/DOWN walks the rows,
+        // OK activates. No horizontal panes, no nested lists.
+        ScrollView sc = new ScrollView(this);
+        sc.setFillViewport(true);
+        sc.setFocusable(false);
+        sc.setVerticalScrollBarEnabled(true);
+        sc.setScrollBarStyle(View.SCROLLBARS_INSIDE_INSET);
+        sc.setClipToPadding(false);
+        sc.setVerticalFadingEdgeEnabled(true);
+        sc.setFadingEdgeLength(dp(16));
+        scroll = sc;
+
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
 
         setupCardView = setupCard();
-        root.addView(setupCardView, lp(0, 0, 0, 16));
+        body.addView(setupCardView, fullLp(0, 10));
 
-        root.addView(updatesCard(), lp(0, 0, 0, 14));
+        body.addView(sectionLabel("USE THE MIC IN"));
 
-        root.addView(commandsCard(), lp(0, 0, 0, 14));
+        modeAllCheck = modeDot(false);
+        modeAllRow = settingRow("All apps",
+                text("Everything except Jio presets and the launcher", 12, MUTED),
+                modeAllCheck, new View.OnClickListener() {
+            @Override public void onClick(View v) { selectMode(false); }
+        });
+        body.addView(modeAllRow, fullLp(0, 2));
 
-        root.addView(text("Use the mic in", 15, MUTED), lp(0, 0, 0, 4));
+        modeSelCheck = modeDot(false);
+        modeSelRow = settingRow("Only selected apps",
+                text("Choose exactly which apps get the mic key", 12, MUTED),
+                modeSelCheck, new View.OnClickListener() {
+            @Override public void onClick(View v) { selectMode(true); }
+        });
+        body.addView(modeSelRow, fullLp(0, 2));
 
-        modes = new RadioGroup(this);
-        modes.setOrientation(RadioGroup.HORIZONTAL);
-        RadioButton all = radio("All apps", ID_MODE_ALL);
-        RadioButton sel = radio("Only selected apps", ID_MODE_SELECTED);
-        modes.addView(all);
-        modes.addView(sel, lp(24, 0, 0, 0));
-        root.addView(modes, lp(0, 0, 0, 4));
+        chooseAppsRow = settingRow("Choose apps", summary = text("", 12, MUTED),
+                text("\u203a", 22, ACCENT), new View.OnClickListener() {
+            @Override public void onClick(View v) { openAppPicker(); }
+        });
+        chooseAppsRow.setVisibility(View.GONE);
+        body.addView(chooseAppsRow, fullLp(0, 4));
 
-        summary = text("", 14, MUTED);
-        root.addView(summary, lp(0, 0, 0, 10));
+        body.addView(sectionLabel("VOICE COMMANDS"));
 
-        adapter = new Adapter();
-        list = new ListView(this);
-        list.setBackgroundColor(Color.TRANSPARENT);
-        list.setDivider(new ColorDrawable(0xFF1E2630));
-        list.setDividerHeight(dp(1));
-        list.setItemsCanFocus(false);
-        list.setCacheColorHint(Color.TRANSPARENT);
-        StateListDrawable selector = new StateListDrawable();
-        selector.addState(new int[]{android.R.attr.state_pressed}, new ColorDrawable(CARD));
-        selector.addState(new int[]{android.R.attr.state_focused}, new ColorDrawable(CARD));
-        selector.addState(new int[]{android.R.attr.state_selected}, new ColorDrawable(CARD));
-        selector.addState(new int[]{}, new ColorDrawable(Color.TRANSPARENT));
-        list.setSelector(selector);
-        list.setAdapter(adapter);
-        list.setOnItemClickListener(new AdapterView.OnItemClickListener() {
-            @Override
-            public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
-                toggle(position);
+        commandsCheck = toggle(Rules.commands(this));
+        body.addView(settingRow("Open apps by voice",
+                text("Say \u201copen SmartTube\u201d, \u201claunch Kodi\u201d", 12, MUTED),
+                commandsCheck, new View.OnClickListener() {
+            @Override public void onClick(View v) { toggleCommands(); }
+        }), fullLp(0, 2));
+
+        anywhereCheck = toggle(Rules.commandsAnywhere(this));
+        body.addView(settingRow("Listen in every app",
+                text("Also in Jio presets, Settings and the launcher", 12, MUTED),
+                anywhereCheck, new View.OnClickListener() {
+            @Override public void onClick(View v) { toggleAnywhere(); }
+        }), fullLp(0, 4));
+
+        body.addView(sectionLabel("UPDATES"));
+
+        updateAuto = toggle(UpdateChecker.autoCheck(this));
+        body.addView(settingRow("Check for updates automatically",
+                text("At most once a day; never installs by itself", 12, MUTED),
+                updateAuto, new View.OnClickListener() {
+            @Override public void onClick(View v) { toggleAutoCheck(); }
+        }), fullLp(0, 2));
+
+        updateStatus = text("Tap to check GitHub releases", 12, MUTED);
+        body.addView(settingRow("Check for updates", updateStatus, null,
+                new View.OnClickListener() {
+            @Override public void onClick(View v) { userCheck(); }
+        }), fullLp(0, 2));
+
+        updateNowSub = text("", 12, ACCENT);
+        updateNowRow = settingRow("Install update", updateNowSub, null,
+                new View.OnClickListener() {
+            @Override public void onClick(View v) { startUpdate(); }
+        });
+        updateNowRow.setVisibility(View.GONE);
+        body.addView(updateNowRow, fullLp(0, 2));
+
+        rebindNotice = text("Update installed. Turn Accessibility back on: "
+                + "Device Preferences \u2192 Accessibility \u2192 MicBridge, then BACK.",
+                12, AMBER);
+        rebindNotice.setPadding(dp(16), dp(8), dp(16), dp(4));
+        rebindNotice.setVisibility(View.GONE);
+        body.addView(rebindNotice);
+
+        Button ok = smallButton("OK");
+        ok.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                clearJustInstalled();
+                updateRebindNotice();
             }
         });
-        root.addView(list, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        ok.setVisibility(View.GONE);
+        body.addView(ok, lp(16, 0, 0, 4));
+        dismissNotice = ok;
 
-        root.addView(text("Press OK on an app to toggle it. Changes apply immediately.",
-                13, MUTED), lp(0, 8, 0, 0));
+        TextView version = text("MicBridge " + UpdateChecker.currentVersionName(this)
+                + "  \u00b7  no root", 11, MUTED);
+        version.setPadding(dp(16), dp(14), 0, 0);
+        body.addView(version);
+
+        sc.addView(body, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(sc, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         setContentView(root);
 
-        loading = true;
-        if (Rules.MODE_SELECTED.equals(Rules.mode(this))) {
-            sel.setChecked(true);
-        } else {
-            all.setChecked(true);
-        }
-        loading = false;
-        modes.setOnCheckedChangeListener(new RadioGroup.OnCheckedChangeListener() {
-            @Override
-            public void onCheckedChanged(RadioGroup group, int checkedId) {
-                if (loading) return;
-                String mode = checkedId == ID_MODE_SELECTED
-                        ? Rules.MODE_SELECTED : Rules.MODE_ALL;
-                if (Rules.MODE_SELECTED.equals(mode)
-                        && !Rules.MODE_SELECTED.equals(Rules.mode(SettingsActivity.this))) {
-                    // Start the allowlist from what is active right now.
-                    Rules.seedSelectionFromAll(SettingsActivity.this);
-                }
-                Rules.setMode(SettingsActivity.this, mode);
-                refresh();
-            }
-        });
-
-        reload();
+        refresh();
         firstRunSetup();
         maybeAutoCheck();
     }
@@ -182,7 +230,7 @@ public class SettingsActivity extends Activity {
         super.onResume();
         updateSetup();
         updateRebindNotice();
-        if (adapter != null) reload();
+        refresh();
     }
 
     @Override
@@ -196,40 +244,140 @@ public class SettingsActivity extends Activity {
                 beginDownload();
             } else {
                 setUpdateStatus("Install permission not granted");
-                if (updateNowButton != null) updateNowButton.setEnabled(true);
+                if (updateNowRow != null) updateNowRow.setVisibility(View.VISIBLE);
             }
         }
     }
 
-    private void reload() {
-        adapter.setApps(Rules.apps(this));
+    // ---- rows -----------------------------------------------------------
+
+    private TextView sectionLabel(String s) {
+        TextView t = text(s, 12, MUTED);
+        t.setTypeface(null, android.graphics.Typeface.BOLD);
+        t.setLetterSpacing(0.14f);
+        t.setPadding(dp(16), dp(16), dp(16), dp(4));
+        return t;
+    }
+
+    /**
+     * A full-width, focusable TV row. OK on the remote fires the click;
+     * UP/DOWN moves between rows. The right side is a non-focusable state
+     * indicator so the row itself is the only focus stop.
+     */
+    private LinearLayout settingRow(String title, TextView subtitle, View right,
+                                    View.OnClickListener click) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(dp(54));
+        row.setPadding(dp(16), dp(7), dp(16), dp(7));
+        row.setFocusable(true);
+        row.setClickable(true);
+        row.setBackground(rowBackground());
+        row.setOnClickListener(click);
+
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        TextView label = text(title, 16, TEXT);
+        col.addView(label);
+        if (subtitle != null) {
+            subtitle.setPadding(0, dp(1), 0, 0);
+            col.addView(subtitle);
+        }
+        row.addView(col, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        if (right != null) row.addView(right);
+        return row;
+    }
+
+    private StateListDrawable rowBackground() {
+        GradientDrawable focus = new GradientDrawable();
+        focus.setColor(0xFF1E2A38);
+        focus.setCornerRadius(dp(10));
+        focus.setStroke(Math.max(2, dp(2)), 0xFF3B82F6);
+        StateListDrawable d = new StateListDrawable();
+        d.addState(new int[]{android.R.attr.state_focused}, focus);
+        d.addState(new int[]{android.R.attr.state_pressed}, focus);
+        d.addState(new int[]{android.R.attr.state_selected}, focus);
+        d.addState(new int[]{}, new ColorDrawable(Color.TRANSPARENT));
+        return d;
+    }
+
+    /** On/off switch for independent settings; the row is the focus target. */
+    private CompoundButton toggle(boolean on) {
+        Switch sw = new Switch(this);
+        sw.setChecked(on);
+        sw.setFocusable(false);
+        sw.setClickable(false);
+        sw.setShowText(false);
+        int[][] states = new int[][]{
+                new int[]{android.R.attr.state_checked},
+                new int[]{}
+        };
+        sw.setThumbTintList(new ColorStateList(states,
+                new int[]{ACCENT, 0xFF7C8794}));
+        sw.setTrackTintList(new ColorStateList(states,
+                new int[]{0xFF2F5C93, 0xFF2B3A4D}));
+        return sw;
+    }
+
+    /** Single-choice marker for the two mic modes. */
+    private CompoundButton modeDot(boolean on) {
+        RadioButton r = new RadioButton(this);
+        r.setChecked(on);
+        r.setFocusable(false);
+        r.setClickable(false);
+        r.setButtonTintList(ColorStateList.valueOf(ACCENT));
+        return r;
+    }
+
+    private void selectMode(boolean selected) {
+        String mode = selected ? Rules.MODE_SELECTED : Rules.MODE_ALL;
+        if (selected && !Rules.MODE_SELECTED.equals(Rules.mode(this))) {
+            // Start the allowlist from what is active right now.
+            Rules.seedSelectionFromAll(this);
+        }
+        Rules.setMode(this, mode);
         refresh();
     }
 
+    private void openAppPicker() {
+        startActivity(new Intent(this, AppPickerActivity.class));
+    }
+
+    private void toggleCommands() {
+        boolean on = !Rules.commands(this);
+        Rules.setCommands(this, on);
+        commandsCheck.setChecked(on);
+    }
+
+    private void toggleAnywhere() {
+        boolean on = !Rules.commandsAnywhere(this);
+        Rules.setCommandsAnywhere(this, on);
+        anywhereCheck.setChecked(on);
+    }
+
+    private void toggleAutoCheck() {
+        boolean on = !UpdateChecker.autoCheck(this);
+        UpdateChecker.setAutoCheck(this, on);
+        updateAuto.setChecked(on);
+    }
+
     private void refresh() {
-        adapter.notifyDataSetChanged();
-        List<Rules.App> apps = adapter.getApps();
+        List<Rules.App> apps = Rules.apps(this);
         int on = 0;
         for (Rules.App app : apps) {
             if (!app.core && Rules.isEnabled(this, app.pkg)) on++;
         }
-        summary.setText(on + " of " + apps.size() + " apps enabled");
-    }
-
-    private void toggle(int position) {
-        Rules.App app = adapter.getItem(position);
-        if (app == null) return;
-        if (app.core) {
-            Toast.makeText(this, app.label + " is a system app and is never used",
-                    Toast.LENGTH_SHORT).show();
-            return;
+        boolean selected = Rules.MODE_SELECTED.equals(Rules.mode(this));
+        if (modeAllCheck != null) modeAllCheck.setChecked(!selected);
+        if (modeSelCheck != null) modeSelCheck.setChecked(selected);
+        if (chooseAppsRow != null) {
+            chooseAppsRow.setVisibility(selected ? View.VISIBLE : View.GONE);
         }
-        boolean on = !Rules.isEnabled(this, app.pkg);
-        Rules.setEnabled(this, app.pkg, on);
-        adapter.notifyDataSetChanged();
-        refresh();
-        Toast.makeText(this, (on ? "Enabled " : "Disabled ") + app.label,
-                Toast.LENGTH_SHORT).show();
+        if (summary != null) {
+            summary.setText(on + " of " + apps.size() + " apps enabled");
+        }
     }
 
     // ---- first-run setup -----------------------------------------------
@@ -237,10 +385,10 @@ public class SettingsActivity extends Activity {
     private View setupCard() {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(20), dp(15), dp(20), dp(13));
+        card.setPadding(dp(16), dp(12), dp(16), dp(10));
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(CARD);
-        bg.setCornerRadius(dp(18));
+        bg.setCornerRadius(dp(16));
         bg.setStroke(Math.max(1, dp(1)), 0xFF1E2630);
         card.setBackground(bg);
 
@@ -287,84 +435,6 @@ public class SettingsActivity extends Activity {
 
     // ---- updates (GitHub Releases self-update) -------------------------
 
-    private View updatesCard() {
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(20), dp(15), dp(20), dp(13));
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(CARD);
-        bg.setCornerRadius(dp(18));
-        bg.setStroke(Math.max(1, dp(1)), 0xFF1E2630);
-        card.setBackground(bg);
-
-        TextView title = text("UPDATES", 12, MUTED);
-        title.setTypeface(null, android.graphics.Typeface.BOLD);
-        title.setLetterSpacing(0.14f);
-        card.addView(title);
-
-        card.addView(text("MicBridge " + UpdateChecker.currentVersionName(this),
-                14, TEXT), lp(0, 6, 0, 0));
-
-        updateStatus = text("", 12, MUTED);
-        updateStatus.setPadding(0, dp(4), 0, dp(4));
-        card.addView(updateStatus);
-
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-
-        updateCheckButton = smallButton("Check for updates");
-        updateCheckButton.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { userCheck(); }
-        });
-        row.addView(updateCheckButton);
-
-        updateNowButton = smallButton("Update now");
-        updateNowButton.setVisibility(View.GONE);
-        updateNowButton.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { startUpdate(); }
-        });
-        row.addView(updateNowButton, lp(12, 0, 0, 0));
-        card.addView(row);
-
-        updateAuto = check("Check for updates automatically",
-                UpdateChecker.autoCheck(this));
-        updateAuto.setOnCheckedChangeListener(
-                new android.widget.CompoundButton.OnCheckedChangeListener() {
-            @Override public void onCheckedChanged(android.widget.CompoundButton b, boolean on) {
-                UpdateChecker.setAutoCheck(SettingsActivity.this, on);
-            }
-        });
-        card.addView(updateAuto, lp(0, 6, 0, 0));
-
-        // Post-update notice: installing an app drops accessibility on this
-        // firmware; nothing inside the app can re-enable it.
-        rebindNotice = text("Update installed. Turn Accessibility back on: "
-                + "Device Preferences \u2192 Accessibility \u2192 MicBridge, then BACK.",
-                12, AMBER);
-        rebindNotice.setPadding(0, dp(8), 0, dp(4));
-        rebindNotice.setVisibility(View.GONE);
-        card.addView(rebindNotice);
-
-        Button dismiss = smallButton("OK");
-        dismiss.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                clearJustInstalled();
-                updateRebindNotice();
-            }
-        });
-        card.addView(dismiss, lp(0, 4, 0, 0));
-        // keep the OK button paired with the notice
-        dismiss.setVisibility(View.GONE);
-        dismissNotice = dismiss;
-
-        card.addView(text("Checks GitHub releases for a newer signed build. "
-                + "Android always asks once on its own install screen; "
-                + "nothing installs silently.", 11, MUTED), lp(0, 6, 0, 0));
-        return card;
-    }
-
-    private Button dismissNotice;
 
     private void updateRebindNotice() {
         boolean show = getSharedPreferences(Rules.PREFS, MODE_PRIVATE)
@@ -400,13 +470,11 @@ public class SettingsActivity extends Activity {
         getSharedPreferences(Rules.PREFS, MODE_PRIVATE).edit()
                 .putLong(UpdateChecker.PREF_LAST_CHECK, System.currentTimeMillis()).apply();
         setUpdateStatus("Checking\u2026");
-        if (updateCheckButton != null) updateCheckButton.setEnabled(false);
-        if (updateNowButton != null) updateNowButton.setVisibility(View.GONE);
+        if (updateNowRow != null) updateNowRow.setVisibility(View.GONE);
         pendingUpdate = null;
 
         UpdateChecker.checkAsync(this, new UpdateChecker.Callback() {
             @Override public void onResult(UpdateChecker.UpdateInfo info, String error) {
-                if (updateCheckButton != null) updateCheckButton.setEnabled(true);
                 if (error != null) {
                     // Silent background checks fail quietly.
                     setUpdateStatus(silent ? "" : "Couldn't check: " + error);
@@ -417,11 +485,11 @@ public class SettingsActivity extends Activity {
                     return;
                 }
                 pendingUpdate = info;
-                setUpdateStatus("Update available: v" + info.version);
-                if (updateNowButton != null) {
-                    updateNowButton.setEnabled(true);
-                    updateNowButton.setVisibility(View.VISIBLE);
+                setUpdateStatus("v" + info.version + " is available");
+                if (updateNowSub != null) {
+                    updateNowSub.setText("Download and hand to Android (one confirmation)");
                 }
+                if (updateNowRow != null) updateNowRow.setVisibility(View.VISIBLE);
             }
         });
     }
@@ -439,8 +507,6 @@ public class SettingsActivity extends Activity {
 
     private void beginDownload() {
         if (pendingUpdate == null) return;
-        if (updateNowButton != null) updateNowButton.setEnabled(false);
-        if (updateCheckButton != null) updateCheckButton.setEnabled(false);
         setUpdateStatus("Downloading\u2026");
         UpdateInstaller.updateFromUrl(this, pendingUpdate.downloadUrl,
                 pendingUpdate.sha256, new UpdateInstaller.Listener() {
@@ -448,8 +514,7 @@ public class SettingsActivity extends Activity {
             @Override public void onStaged() { setUpdateStatus("Installing\u2026"); }
             @Override public void onError(String error) {
                 setUpdateStatus("Update failed: " + error);
-                if (updateNowButton != null) updateNowButton.setEnabled(true);
-                if (updateCheckButton != null) updateCheckButton.setEnabled(true);
+                if (updateNowRow != null) updateNowRow.setVisibility(View.VISIBLE);
             }
         });
     }
@@ -458,60 +523,7 @@ public class SettingsActivity extends Activity {
         if (updateStatus != null) updateStatus.setText(s);
     }
 
-    private View commandsCard() {
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(20), dp(15), dp(20), dp(13));
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(CARD);
-        bg.setCornerRadius(dp(18));
-        bg.setStroke(Math.max(1, dp(1)), 0xFF1E2630);
-        card.setBackground(bg);
 
-        TextView title = text("VOICE COMMANDS", 12, MUTED);
-        title.setTypeface(null, android.graphics.Typeface.BOLD);
-        title.setLetterSpacing(0.14f);
-        card.addView(title);
-
-        CheckBox open = check("Open apps by voice (\u201copen SmartTube\u201d)",
-                Rules.commands(this));
-        open.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
-            @Override
-            public void onCheckedChanged(android.widget.CompoundButton b, boolean on) {
-                Rules.setCommands(SettingsActivity.this, on);
-            }
-        });
-        card.addView(open, lp(0, 6, 0, 0));
-
-        CheckBox anywhere = check("Listen in every app",
-                Rules.commandsAnywhere(this));
-        anywhere.setOnCheckedChangeListener(
-                new android.widget.CompoundButton.OnCheckedChangeListener() {
-            @Override
-            public void onCheckedChanged(android.widget.CompoundButton b, boolean on) {
-                Rules.setCommandsAnywhere(SettingsActivity.this, on);
-            }
-        });
-        card.addView(anywhere);
-
-        card.addView(text("App names come from what is installed. A command that "
-                + "matches no app shows a hint instead of being typed; any other "
-                + "speech still goes to the app as a search. On the launcher the "
-                + "card replaces the Jio screen; other Jio apps keep theirs.",
-                12, MUTED), lp(0, 6, 0, 0));
-        return card;
-    }
-
-    private CheckBox check(String label, boolean on) {
-        CheckBox c = new CheckBox(this);
-        c.setText(label);
-        c.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        c.setTextColor(TEXT);
-        c.setChecked(on);
-        c.setButtonTintList(ColorStateList.valueOf(ACCENT));
-        c.setPadding(0, dp(2), 0, dp(2));
-        return c;
-    }
 
     private LinearLayout setupRow(String name, TextView state, Button action) {
         LinearLayout row = new LinearLayout(this);
@@ -543,7 +555,7 @@ public class SettingsActivity extends Activity {
         }
         getSharedPreferences(Rules.PREFS, MODE_PRIVATE).edit()
                 .putBoolean(PREF_SETUP_SEEN, true).apply();
-        list.postDelayed(new Runnable() {
+        scroll.postDelayed(new Runnable() {
             @Override
             public void run() {
                 if (!hasMic()) {
@@ -636,6 +648,16 @@ public class SettingsActivity extends Activity {
     }
 
     private boolean a11yEnabled() {
+        // The master switch can be off while our component is still listed in
+        // enabled_accessibility_services; that list alone is not proof.
+        try {
+            if (Settings.Secure.getInt(getContentResolver(),
+                    Settings.Secure.ACCESSIBILITY_ENABLED, 0) != 1) {
+                return false;
+            }
+        } catch (Throwable ignored) {
+        }
+        boolean managerWorked = false;
         try {
             AccessibilityManager am =
                     (AccessibilityManager) getSystemService(ACCESSIBILITY_SERVICE);
@@ -644,6 +666,7 @@ public class SettingsActivity extends Activity {
                         am.getEnabledAccessibilityServiceList(
                                 AccessibilityServiceInfo.FEEDBACK_ALL_MASK);
                 if (infos != null) {
+                    managerWorked = true;
                     for (AccessibilityServiceInfo i : infos) {
                         ResolveInfo ri = i == null ? null : i.getResolveInfo();
                         if (ri != null && ri.serviceInfo != null
@@ -655,6 +678,9 @@ public class SettingsActivity extends Activity {
             }
         } catch (Throwable ignored) {
         }
+        // Some vendor builds return nothing from the manager even when the
+        // service is on; only then trust the secure list.
+        if (managerWorked) return false;
         try {
             String s = Settings.Secure.getString(getContentResolver(),
                     Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
@@ -774,16 +800,6 @@ public class SettingsActivity extends Activity {
         }
     }
 
-    private RadioButton radio(String label, int id) {
-        RadioButton b = new RadioButton(this);
-        b.setId(id);
-        b.setText(label);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        b.setTextColor(TEXT);
-        b.setButtonTintList(ColorStateList.valueOf(ACCENT));
-        b.setPadding(0, dp(4), dp(8), dp(4));
-        return b;
-    }
 
     private TextView text(String s, int sp, int color) {
         TextView t = new TextView(this);
@@ -791,6 +807,14 @@ public class SettingsActivity extends Activity {
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
         t.setTextColor(color);
         return t;
+    }
+
+    private LinearLayout.LayoutParams fullLp(int top, int bottom) {
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        p.setMargins(0, dp(top), 0, dp(bottom));
+        return p;
     }
 
     private LinearLayout.LayoutParams lp(int left, int top, int right, int bottom) {
@@ -806,95 +830,4 @@ public class SettingsActivity extends Activity {
                 v, getResources().getDisplayMetrics()));
     }
 
-    // ---- list ----------------------------------------------------------
-
-    private final class Adapter extends BaseAdapter {
-
-        private List<Rules.App> apps = new java.util.ArrayList<>();
-
-        void setApps(List<Rules.App> a) {
-            apps = a;
-        }
-
-        List<Rules.App> getApps() {
-            return apps;
-        }
-
-        @Override
-        public int getCount() {
-            return apps.size();
-        }
-
-        @Override
-        public Rules.App getItem(int position) {
-            return apps.get(position);
-        }
-
-        @Override
-        public long getItemId(int position) {
-            return position;
-        }
-
-        @Override
-        public View getView(int position, View convertView, ViewGroup parent) {
-            LinearLayout row;
-            Holder hold;
-            if (convertView instanceof LinearLayout && convertView.getTag() instanceof Holder) {
-                row = (LinearLayout) convertView;
-                hold = (Holder) convertView.getTag();
-            } else {
-                row = new LinearLayout(SettingsActivity.this);
-                row.setOrientation(LinearLayout.HORIZONTAL);
-                row.setGravity(Gravity.CENTER_VERTICAL);
-                row.setPadding(dp(16), dp(10), dp(16), dp(10));
-
-                ImageView icon = new ImageView(SettingsActivity.this);
-                row.addView(icon, new LinearLayout.LayoutParams(dp(40), dp(40)));
-
-                LinearLayout col = new LinearLayout(SettingsActivity.this);
-                col.setOrientation(LinearLayout.VERTICAL);
-                col.setPadding(dp(18), 0, dp(16), 0);
-                TextView label = text("", 18, TEXT);
-                TextView pkg = text("", 12, MUTED);
-                col.addView(label);
-                col.addView(pkg);
-                row.addView(col, new LinearLayout.LayoutParams(
-                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-                CheckBox check = new CheckBox(SettingsActivity.this);
-                check.setFocusable(false);
-                check.setClickable(false);
-                check.setButtonTintList(ColorStateList.valueOf(ACCENT));
-                row.addView(check);
-
-                hold = new Holder();
-                hold.icon = icon;
-                hold.label = label;
-                hold.pkg = pkg;
-                hold.check = check;
-                row.setTag(hold);
-            }
-
-            Rules.App app = apps.get(position);
-            hold.label.setText(app.label);
-            hold.pkg.setText(app.core ? app.pkg + "  \u00b7  system"
-                    : app.pkg);
-            hold.label.setTextColor(app.core ? MUTED : TEXT);
-            hold.check.setChecked(app.core ? false : Rules.isEnabled(SettingsActivity.this, app.pkg));
-            hold.check.setEnabled(!app.core);
-            if (app.icon != null) {
-                hold.icon.setImageDrawable(app.icon);
-            } else {
-                hold.icon.setImageDrawable(null);
-            }
-            return row;
-        }
-    }
-
-    private static final class Holder {
-        ImageView icon;
-        TextView label;
-        TextView pkg;
-        CheckBox check;
-    }
 }

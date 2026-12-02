@@ -54,6 +54,14 @@
             </intent-filter>
         </activity>
 
+        <!-- Internal app picker for "Only selected apps"; not exported and
+             never shown in the launcher. -->
+        <activity
+            android:name=".AppPickerActivity"
+            android:exported="false"
+            android:label="Choose apps"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
+
         <service
             android:name=".MicA11yService"
             android:exported="true"
